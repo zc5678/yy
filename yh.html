@@ -1,0 +1,765 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>2026 跨年盛典</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+    <link href="https://fonts.googleapis.com/css?family=Russo+One" rel="stylesheet">
+    <style>
+        /* --- 基础样式 --- */
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        html, body { width: 100%; height: 100%; background-color: #000; overflow: hidden; font-family: "Microsoft YaHei", sans-serif; }
+
+        /* --- 图层管理 --- */
+        /* 层级 1: 原版 Index 物理烟花 (背景) - 混合模式设为 lighten 以获得发光感 */
+        .canvas-container { position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 10; pointer-events: auto; }
+        canvas { position: absolute; top: 0; left: 0; width: 100%; height: 100%; mix-blend-mode: lighten; }
+        
+        /* 层级 2: 粒子倒计时 (烟花上层) */
+        #particle-canvas { position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 15; pointer-events: none; }
+
+        /* 层级 3: UI 界面 */
+        #ui-layer { position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 100; pointer-events: none; }
+
+        /* 普通倒计时 (居中) */
+        #normal-countdown {
+            position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+            text-align: center; color: #fff; transition: opacity 0.5s;
+        }
+        #normal-countdown.hidden { opacity: 0; }
+        .time-digits { font-family: "Russo One", sans-serif; font-size: 8vw; text-shadow: 0 0 20px rgba(255,255,255,0.5); }
+        .time-label { font-size: 1.5vw; letter-spacing: 0.2em; opacity: 0.8; margin-bottom: 20px; }
+
+        /* 左侧打字机区域 */
+        #message-box {
+            position: absolute; 
+            top: 15%; 
+            left: 5%; 
+            width: 320px;
+            color: #fff;
+            z-index: 101;
+            text-align: left;
+            display: none; /* 初始隐藏 */
+            pointer-events: auto;
+            text-shadow: 2px 2px 4px rgba(0,0,0,0.8);
+            background: rgba(0,0,0,0.3); /* 轻微背景增加可读性 */
+            padding: 20px;
+            border-radius: 10px;
+            transition: opacity 1.5s ease-in-out; /* 消失动画 */
+        }
+        #message-box.fade-out { opacity: 0; pointer-events: none; }
+
+        #typed-text {
+            font-size: 22px;
+            line-height: 1.6;
+            margin-bottom: 20px;
+            font-weight: bold;
+            white-space: pre-wrap;
+        }
+        #real-time-clock {
+            font-size: 14px;
+            color: #ccc;
+            border-top: 1px solid rgba(255,255,255,0.3);
+            padding-top: 10px;
+            font-family: "Russo One", sans-serif;
+        }
+        
+        /* 光标闪烁 */
+        .cursor::after { content: '|'; animation: blink 1s infinite; }
+        @keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: 0; } }
+
+        /* 提示点击 */
+        .click-hint {
+            position: absolute; bottom: 20px; width: 100%; text-align: center;
+            color: #888; font-size: 12px; animation: fade 2s infinite; pointer-events: none;
+        }
+        @keyframes fade { 0%,100%{opacity:0.3} 50%{opacity:0.8} }
+    </style>
+</head>
+<body>
+
+    <div class="canvas-container">
+        <canvas id="trails-canvas"></canvas>
+        <canvas id="main-canvas"></canvas>
+    </div>
+
+    <canvas id="particle-canvas"></canvas>
+
+    <div id="ui-layer">
+        <div id="normal-countdown">
+            <div class="time-label">距离 2026 新年还有</div>
+            <div class="time-digits" id="timer-display">--:--:--</div>
+        </div>
+
+        <div id="message-box">
+            <div id="typed-text" class="cursor"></div>
+            <div id="real-time-clock"></div>
+        </div>
+        
+        <div class="click-hint">点击屏幕任意位置开启音乐</div>
+    </div>
+
+    <!-- 背景音乐 -->
+    <audio id="bg-music" loop>
+        <source src="https://raw.githubusercontent.com/zc5678/yy/main/%E6%98%9F%E7%A9%BA-%E6%84%BF%E4%BD%A0%E4%BB%8A%E5%B9%B4%E6%89%80%E6%9C%89%E7%9A%84%E9%81%97%E6%86%BE%EF%BC%8C%E9%83%BD%E6%98%AF%E6%9D%A5%E5%B9%B4%E6%83%8A%E5%96%9C%E7%9A%84%E9%93%BA%E5%9E%AB%EF%BC%81...-20251226_120811.mp3" type="audio/mpeg">
+   </audio>
+
+<script>
+    // ================= 配置区 =================
+    // 目标日期：2026年1月1日
+     const TARGET_DATE = new Date().getTime() + 8000; // 测试用：8秒后倒计时结束
+    //const TARGET_DATE = new Date("2025-12-14T10:55:00").getTime();
+
+    const BLESSING_TEXT = "冬尽今宵促  年开明日长\n时节更迭  起伏的生活流向新的光景。\n过往成序  此刻朝明\n新的一年里   祝你我平安喜乐 万事顺遂。\n所愿皆所得  所得皆所愿\n\n2026 新年快乐！";
+    // =========================================
+
+    // --- 基础库 (MyMath, Ticker, Stage) 使用新版实现保证与高级烟花兼容 ---
+    const MyMath=(function(Math){const MyMath={};MyMath.toDeg=180/Math.PI;MyMath.toRad=Math.PI/180;MyMath.halfPI=Math.PI/2;MyMath.twoPI=Math.PI*2;MyMath.dist=(width,height)=>Math.sqrt(width*width+height*height);MyMath.pointDist=(x1,y1,x2,y2)=>{const distX=x2-x1;const distY=y2-y1;return Math.sqrt(distX*distX+distY*distY);};MyMath.angle=(width,height)=>(MyMath.halfPI+Math.atan2(height,width));MyMath.pointAngle=(x1,y1,x2,y2)=>(MyMath.halfPI+Math.atan2(y2-y1,x2-x1));MyMath.splitVector=(speed,angle)=>({x:Math.sin(angle)*speed,y:-Math.cos(angle)*speed});MyMath.random=(min,max)=>Math.random()*(max-min)+min;MyMath.randomInt=(min,max)=>((Math.random()*(max-min+1))|0)+min;MyMath.randomChoice=function randomChoice(choices){if(arguments.length===1&&Array.isArray(choices)){return choices[(Math.random()*choices.length)|0];}return arguments[(Math.random()*arguments.length)|0];};MyMath.clamp=function clamp(num,min,max){return Math.min(Math.max(num,min),max);};return MyMath;})(Math);
+    
+    const Ticker=(function TickerFactory(window){'use strict';const Ticker={};Ticker.addListener=function addListener(callback){if(typeof callback!=='function')throw('Ticker.addListener() requires a function reference passed for a callback.');listeners.push(callback);if(!started){started=true;queueFrame();}};let started=false;let lastTimestamp=0;let listeners=[];function queueFrame(){if(window.requestAnimationFrame){requestAnimationFrame(frameHandler);}else{webkitRequestAnimationFrame(frameHandler);}}function frameHandler(timestamp){let frameTime=timestamp-lastTimestamp;lastTimestamp=timestamp;if(frameTime<0){frameTime=17;}else if(frameTime>68){frameTime=68;}listeners.forEach(listener=>listener.call(window,frameTime,frameTime/16.6667));queueFrame();}return Ticker;})(window);
+    
+    const Stage=(function StageFactory(window,document,Ticker){'use strict';let lastTouchTimestamp=0;function Stage(canvas){if(typeof canvas==='string')canvas=document.getElementById(canvas);this.canvas=canvas;this.ctx=canvas.getContext('2d');this.canvas.style.touchAction='none';this.speed=1;this.dpr=Stage.disableHighDPI?1:((window.devicePixelRatio||1)/(this.ctx.backingStorePixelRatio||1));this.width=canvas.width;this.height=canvas.height;this.naturalWidth=this.width*this.dpr;this.naturalHeight=this.height*this.dpr;if(this.width!==this.naturalWidth){this.canvas.width=this.naturalWidth;this.canvas.height=this.naturalHeight;this.canvas.style.width=this.width+'px';this.canvas.style.height=this.height+'px';}Stage.stages.push(this);this._listeners={resize:[],pointerstart:[],pointermove:[],pointerend:[],lastPointerPos:{x:0,y:0}};}Stage.stages=[];Stage.disableHighDPI=false;Stage.prototype.addEventListener=function addEventListener(event,handler){try{if(event==='ticker'){Ticker.addListener(handler);}else{this._listeners[event].push(handler);}}catch(e){throw('Invalid Event')}};Stage.prototype.dispatchEvent=function dispatchEvent(event,val){const listeners=this._listeners[event];if(listeners){listeners.forEach(listener=>listener.call(this,val));}else{throw('Invalid Event');}};Stage.prototype.resize=function resize(w,h){this.width=w;this.height=h;this.naturalWidth=w*this.dpr;this.naturalHeight=h*this.dpr;this.canvas.width=this.naturalWidth;this.canvas.height=this.naturalHeight;this.canvas.style.width=w+'px';this.canvas.style.height=h+'px';this.dispatchEvent('resize');};Stage.windowToCanvas=function windowToCanvas(canvas,x,y){const bbox=canvas.getBoundingClientRect();return{x:(x-bbox.left)*(canvas.width/bbox.width),y:(y-bbox.top)*(canvas.height/bbox.height)};};Stage.mouseHandler=function mouseHandler(evt){if(Date.now()-lastTouchTimestamp<500){return;}let type='start';if(evt.type==='mousemove'){type='move';}else if(evt.type==='mouseup'){type='end';}Stage.stages.forEach(stage=>{const pos=Stage.windowToCanvas(stage.canvas,evt.clientX,evt.clientY);stage.pointerEvent(type,pos.x/stage.dpr,pos.y/stage.dpr);});};Stage.touchHandler=function touchHandler(evt){lastTouchTimestamp=Date.now();let type='start';if(evt.type==='touchmove'){type='move';}else if(evt.type==='touchend'){type='end';}Stage.stages.forEach(stage=>{for(let touch of Array.from(evt.changedTouches)){let pos;if(type!=='end'){pos=Stage.windowToCanvas(stage.canvas,touch.clientX,touch.clientY);stage._listeners.lastPointerPos=pos;if(type==='start')stage.pointerEvent('move',pos.x/stage.dpr,pos.y/stage.dpr);}else{pos=stage._listeners.lastPointerPos;}stage.pointerEvent(type,pos.x/stage.dpr,pos.y/stage.dpr);}});};Stage.prototype.pointerEvent=function pointerEvent(type,x,y){const evt={type:type,x:x,y:y};evt.onCanvas=(x>=0&&x<=this.width&&y>=0&&y<=this.height);this.dispatchEvent('pointer'+type,evt);};document.addEventListener('mousedown',Stage.mouseHandler);document.addEventListener('mousemove',Stage.mouseHandler);document.addEventListener('mouseup',Stage.mouseHandler);document.addEventListener('touchstart',Stage.touchHandler);document.addEventListener('touchmove',Stage.touchHandler);document.addEventListener('touchend',Stage.touchHandler);return Stage;})(window,document,Ticker);
+
+    // -------------------------------------------------------------
+    // 引擎 1: 粒子倒计时 (用于最后5秒) - 移植自 01.html
+    // -------------------------------------------------------------
+    const ParticleCountdown = (function() {
+        let canvas, ctx, width, height;
+        let dots = [];
+        
+        const S = {
+            Dot: function(x, y) {
+                this.x = x; this.y = y; this.tx = x; this.ty = y; 
+                this.z = 5; this.a = 1; this.ta = 1;
+            }
+        };
+        S.Dot.prototype = {
+            update: function() {
+                // 位置更新保持原有速度
+                this.x += (this.tx - this.x) * 0.1; 
+                this.y += (this.ty - this.y) * 0.1; 
+                // 透明度更新速度调整为0.025，使淡出效果在约3秒内完成
+                this.a += (this.ta - this.a) * 0.025;
+            },
+            render: function() {
+                // 提高透明度，使文字在烟花上层更加明显
+                ctx.fillStyle = `rgba(255,255,255,${Math.min(this.a * 1.35, 1)})`;
+                ctx.beginPath(); ctx.arc(this.x, this.y, this.z, 0, Math.PI*2); ctx.fill();
+            }
+        };
+
+        const ShapeBuilder = {
+            letter: function(char) {
+                const tempCvs = document.createElement('canvas');
+                const tempCtx = tempCvs.getContext('2d');
+                const fontSize = 500;
+                tempCvs.width = window.innerWidth; tempCvs.height = window.innerHeight;
+                tempCtx.font = `bold ${fontSize}px "Russo One", sans-serif`;
+                tempCtx.textAlign = 'center'; tempCtx.textBaseline = 'middle';
+                tempCtx.fillText(char, tempCvs.width/2, tempCvs.height/2);
+                
+                const pixels = tempCtx.getImageData(0,0,tempCvs.width, tempCvs.height).data;
+                const newDots = [];
+                const gap = 15; 
+                for(let y=0; y<tempCvs.height; y+=gap) {
+                    for(let x=0; x<tempCvs.width; x+=gap) {
+                        if(pixels[(y*tempCvs.width+x)*4+3] > 0) newDots.push({x:x, y:y});
+                    }
+                }
+                return newDots;
+            },
+            text: function(text) {
+                const tempCvs = document.createElement('canvas');
+                const tempCtx = tempCvs.getContext('2d');
+                // 根据文本长度调整字体大小，确保中文文本在画布中合适显示
+                const fontSize = Math.min(300, window.innerWidth / (text.length * 0.8));
+                tempCvs.width = window.innerWidth;
+                tempCvs.height = window.innerHeight;
+                tempCtx.font = `bold ${fontSize}px "Microsoft YaHei", sans-serif`;
+                tempCtx.textAlign = 'center';
+                tempCtx.textBaseline = 'middle';
+                tempCtx.fillText(text, tempCvs.width/2, tempCvs.height/2);
+                
+                const pixels = tempCtx.getImageData(0, 0, tempCvs.width, tempCvs.height).data;
+                const newDots = [];
+                const gap = 12; // 更小的间隙以获得更密集的粒子效果
+                for(let y=0; y<tempCvs.height; y+=gap) {
+                    for(let x=0; x<tempCvs.width; x+=gap) {
+                        if(pixels[(y*tempCvs.width+x)*4+3] > 0) {
+                            newDots.push({x:x, y:y});
+                        }
+                    }
+                }
+                return newDots;
+            }
+        };
+
+        function switchShape(targets) {
+            if(targets.length > dots.length) {
+                for(let i=dots.length; i<targets.length; i++) {
+                    let d = new S.Dot(width/2, height/2);
+                    d.a = 0; dots.push(d);
+                }
+            }
+            let i = 0;
+            for(; i<targets.length; i++) {
+                dots[i].tx = targets[i].x; dots[i].ty = targets[i].y; dots[i].ta = 1;
+            }
+            for(; i<dots.length; i++) {
+                dots[i].ta = 0; dots[i].tx = width/2; dots[i].ty = height/2;
+            }
+        }
+
+        return {
+            init: function() {
+                canvas = document.getElementById('particle-canvas');
+                ctx = canvas.getContext('2d');
+                width = canvas.width = window.innerWidth;
+                height = canvas.height = window.innerHeight;
+                const loop = () => {
+                    ctx.clearRect(0,0,width,height);
+                    dots.forEach(d => { d.update(); if(d.a > 0.01) d.render(); });
+                    requestAnimationFrame(loop);
+                };
+                loop();
+            },
+            showNumber: function(num) { switchShape(ShapeBuilder.letter(num)); },
+            showText: function(text) { switchShape(ShapeBuilder.text(text)); },
+            clear: function() { switchShape([]); },
+            fadeOut: function() {
+                // 将所有粒子的目标透明度设为0，实现淡出效果
+                dots.forEach(dot => {
+                    dot.ta = 0;
+                });
+            }
+        };
+    })();
+
+    // -------------------------------------------------------------
+    // 引擎 2: 高级烟花 (来自 2.txt) 精简版
+    // -------------------------------------------------------------
+    const FireworksApp = (function() {
+        'use strict';
+        const IS_MOBILE = window.innerWidth <= 640;
+        const IS_DESKTOP = window.innerWidth > 800;
+        const GRAVITY = 1.2;
+        const COLOR = { Red: '#ff0043', Green: '#14fc56', Blue: '#1e7fff', Purple: '#e60aff', Gold: '#ffbf36', White: '#ffffff' };
+        const INVISIBLE = '_INVISIBLE_';
+        const PI_2 = Math.PI * 2;
+        const QUALITY_LOW = 1, QUALITY_NORMAL = 2, QUALITY_HIGH = 3;
+        const SKY_LIGHT_NONE = 0, SKY_LIGHT_DIM = 1, SKY_LIGHT_NORMAL = 2;
+        const COLOR_CODES = Object.values(COLOR);
+        
+        let stageW, stageH;
+        let trailsStage, mainStage, stages;
+        let autoLaunchTime = 0;
+        let paused = true;
+        let simSpeed = 1;
+        let quality = QUALITY_NORMAL;
+        let isHighQuality = false;
+        
+        const config = {
+            quality: QUALITY_HIGH,
+            shell: '随机',
+            size: IS_DESKTOP ? '3' : '2',
+            autoLaunch: true,
+            skyLighting: SKY_LIGHT_NORMAL,
+            scaleFactor: IS_MOBILE ? 0.9 : 1
+        };
+
+        const soundManager = {
+            baseURL: 'https://s3-us-west-2.amazonaws.com/s.cdpn.io/329180/',
+            ctx: new (window.AudioContext || window.webkitAudioContext),
+            sources: {
+                // 降低发射和爆炸音效的音量，避免炸麦
+                lift: { volume: 0.5, playbackRateMin: 0.85, playbackRateMax: 0.95, fileNames: ['lift1.mp3', 'lift2.mp3', 'lift3.mp3'] },
+                burst: { volume: 0.6, playbackRateMin: 0.8, playbackRateMax: 0.9, fileNames: ['burst1.mp3', 'burst2.mp3'] },
+                burstSmall: { volume: 0.2, playbackRateMin: 0.8, playbackRateMax: 1, fileNames: ['burst-sm-1.mp3', 'burst-sm-2.mp3'] },
+                crackle: { volume: 0.15, playbackRateMin: 0.8, playbackRateMax: 1, fileNames: ['crackle1.mp3'] },
+                crackleSmall: { volume: 0.2, playbackRateMin: 1, playbackRateMax: 1, fileNames: ['crackle-sm-1.mp3'] }
+            },
+            preload() {
+                const promises = [];
+                Object.keys(this.sources).forEach(type => {
+                    const source = this.sources[type];
+                    const filePromises = source.fileNames.map(fileName => {
+                        return fetch(this.baseURL + fileName)
+                            .then(r => r.arrayBuffer())
+                            .then(data => new Promise(resolve => this.ctx.decodeAudioData(data, resolve)));
+                    });
+                    promises.push(...filePromises);
+                    Promise.all(filePromises).then(buffers => source.buffers = buffers);
+                });
+                return Promise.all(promises);
+            },
+            resume() { if(this.ctx.state === 'suspended') this.ctx.resume(); },
+            playSound(type, scale=1) {
+                const source = this.sources[type];
+                if (!source || !source.buffers || paused) return;
+                
+                const gainNode = this.ctx.createGain();
+                // 限制音量最大值为0.7，避免炸麦
+                const targetVolume = Math.min(source.volume * scale, 0.7);
+                
+                // 音量渐变，避免突然的音量变化
+                gainNode.gain.setValueAtTime(0, this.ctx.currentTime);
+                gainNode.gain.linearRampToValueAtTime(targetVolume, this.ctx.currentTime + 0.05);
+                gainNode.gain.linearRampToValueAtTime(0, this.ctx.currentTime + 0.5);
+                
+                const bufferSource = this.ctx.createBufferSource();
+                bufferSource.playbackRate.value = MyMath.random(source.playbackRateMin, source.playbackRateMax) * (2 - scale);
+                bufferSource.buffer = MyMath.randomChoice(source.buffers);
+                bufferSource.connect(gainNode);
+                gainNode.connect(this.ctx.destination);
+                bufferSource.start(0);
+            }
+        };
+
+        const Star = {
+            active: {}, _pool: [], drawWidth: 3, airDrag: 0.98,
+            init() { COLOR_CODES.concat(INVISIBLE).forEach(c => this.active[c] = []); },
+            add(x, y, color, angle, speed, life, speedOffX, speedOffY) {
+                const instance = this._pool.pop() || {};
+                Object.assign(instance, {visible: true, heavy: false, x, y, prevX: x, prevY: y, color, speedX: Math.sin(angle)*speed+(speedOffX||0), speedY: Math.cos(angle)*speed+(speedOffY||0), life, fullLife: life, spinAngle: Math.random()*PI_2, spinSpeed: 0.8, spinRadius: 0, sparkFreq: 0, sparkTimer: 0});
+                this.active[color].push(instance);
+                return instance;
+            },
+            returnInstance(instance) { instance.onDeath && instance.onDeath(instance); instance.onDeath = null; this._pool.push(instance); }
+        };
+        const Spark = {
+            active: {}, _pool: [], drawWidth: 0, airDrag: 0.9,
+            init() { COLOR_CODES.concat(INVISIBLE).forEach(c => this.active[c] = []); },
+            add(x, y, color, angle, speed, life) {
+                const instance = this._pool.pop() || {};
+                Object.assign(instance, {x, y, prevX: x, prevY: y, color, speedX: Math.sin(angle)*speed, speedY: Math.cos(angle)*speed, life});
+                this.active[color].push(instance);
+                return instance;
+            },
+            returnInstance(instance) { this._pool.push(instance); }
+        };
+
+        const shellTypes = {
+            '随机': (size) => {
+                const keys = Object.keys(shellTypes);
+                const key = keys[Math.floor(Math.random()*(keys.length-1))+1];
+                return shellTypes[key](size);
+            },
+            'Crysanthemum 菊花': (size) => ({ shellSize: size, spreadSize: 850+size*200, starLife: 800+size*180, starDensity: 1.4, color: randomColor(), glitter: 'medium', glitterColor: COLOR.Gold }),
+            'Ghost 幽灵烟花': (size) => ({ shellSize: size, spreadSize: 1100+size*280, starLife: 1000+size*200, starDensity: 0.8, color: randomColor(), secondColor: randomColor(), streamers: true }),
+            'Willow 柳形瀑布': (size) => ({ shellSize: size, spreadSize: 700+size*180, starDensity: 0.2, starLife: 900+size*120, glitter: 'light', glitterColor: COLOR.Gold, color: COLOR.Gold }),
+            'Crackle 爆裂烟花': (size) => ({ shellSize: size, spreadSize: 1400+size*300, starDensity: 1.2, starLife: 350+size*50, color: COLOR.Gold, crackle: true }),
+            '多彩菊花': (size) => ({ shellSize: size, spreadSize: 980+size*220, starLife: 780+size*160, starDensity: 1.6, color: randomColor(), glitter: 'heavy', glitterColor: randomColor() }),
+            '星形烟花': (size) => ({ shellSize: size, spreadSize: 1050+size*260, starLife: 650+size*130, starDensity: 0.7, color: randomColor(), starCount: 80 }),
+            '双响烟花': (size) => ({ shellSize: size, spreadSize: 900+size*190, starLife: 850+size*170, starDensity: 1.3, color: randomColor() }),
+            'DoubleRing 双环烟花': (size) => ({ shellSize: size, spreadSize: 1000+size*200, starLife: 800+size*120, starDensity: 1.5, color: randomColor(), secondColor: randomColor() }),
+            'Heart 爱心烟花': (size) => ({ shellSize: size, spreadSize: 900+size*180, starLife: 600+size*100, starDensity: 1.3, color: randomColor(), starCount: 120 }),
+            'Cascade 瀑布烟花': (size) => ({ shellSize: size, spreadSize: 900+size*220, starDensity: 0.4, starLife: 800+size*100, glitter: 'heavy', glitterColor: COLOR.Gold, color: randomColor() }),
+            'Spiral 螺旋烟花': (size) => ({ shellSize: size, spreadSize: 1100+size*250, starLife: 750+size*130, starDensity: 0.9, color: randomColor(), starCount: 150 }),
+            'FireworkBomb 炸弹烟花': (size) => ({ shellSize: size, spreadSize: 1300+size*300, starLife: 300+size*50, starDensity: 1.8, color: randomColor(), crackle: true }),
+            'Rainbow 彩虹烟花': (size) => ({ shellSize: size, spreadSize: 1050+size*220, starLife: 700+size*140, starDensity: 1.1, color: randomColor(), secondColor: randomColor() })
+        };
+
+        const autoShellTypes = Object.keys(shellTypes);
+        const autoSizes = ['1','2','3'];
+
+        const COLOR_TUPLES = {};
+        COLOR_CODES.forEach(hex => { COLOR_TUPLES[hex] = { r: parseInt(hex.substr(1, 2), 16), g: parseInt(hex.substr(3, 2), 16), b: parseInt(hex.substr(5, 2), 16) }; });
+
+        function randomColor() { 
+            return COLOR_CODES[Math.random() * COLOR_CODES.length | 0];
+        }
+
+        class Shell {
+            constructor(options) {
+                Object.assign(this, options);
+                this.starLifeVariation = options.starLifeVariation || 0.125;
+                this.color = options.color || randomColor();
+                this.glitterColor = options.glitterColor || this.color;
+                if (!this.starCount) {
+                    const density = options.starDensity || 1;
+                    const scaledSize = this.spreadSize / 54;
+                    this.starCount = Math.max(6, scaledSize * scaledSize * density);
+                }
+            }
+            launch(position, launchHeight) {
+                const width = stageW, height = stageH;
+                const hpad = width * 0.05; // 5%的水平边距
+                const vpad = height * 0.1; // 10%的垂直边距
+                // 将爆炸高度再提高10%，调整到画布的9%-36%之间
+                const maxBurstHeight = height * 0.09;
+                const minBurstHeight = height * 0.36;
+                const launchX = position * (width - hpad * 2) + hpad;
+                const launchY = height;
+                // 使用线性插值计算爆炸高度
+                const burstY = minBurstHeight - (launchHeight * (minBurstHeight - maxBurstHeight));
+                // 确保爆炸高度不会低于画布20%的位置
+                const finalBurstY = Math.max(burstY, height * 0.2);
+                const launchDistance = launchY - finalBurstY;
+                const launchVelocity = Math.pow(launchDistance * 0.034, 0.64); // 进一步增加发射速度系数，让烟花更快到达更高位置
+                const comet = Star.add(launchX, launchY, typeof this.color==='string' && this.color!=='random' ? this.color : COLOR.White, Math.PI, launchVelocity, launchVelocity * 400);
+                comet.heavy = true;
+                comet.spinRadius = MyMath.random(0.32, 0.85);
+                comet.sparkFreq = 32 / quality;
+                comet.onDeath = c => this.burst(c.x, c.y);
+                soundManager.playSound('lift');
+            }
+            burst(x, y) {
+                const width = stageW, height = stageH;
+                // 根据画布对角线长度调整速度，确保在不同尺寸画布上保持一致效果
+                const baseSpeed = Math.sqrt(width * width + height * height) * 0.0015; // 大幅增加基础速度，适应更大的烟花尺寸
+                const speed = Math.min(this.spreadSize / 120, baseSpeed); // 进一步降低速度并与画布尺寸关联
+                let onDeath;
+                if(this.crackle) onDeath = (star) => { soundManager.playSound('crackle'); CrackleEffect(star); };
+                
+                const starFactory = (angle, speedMult) => {
+                    const star = Star.add(x, y, this.color || randomColor(), angle, speedMult * speed, this.starLife + Math.random()*this.starLife*this.starLifeVariation, 0, -this.spreadSize/5000); // 大幅减少向上速度偏移
+                    if(this.secondColor) { star.transitionTime = this.starLife * 0.4; star.secondColor = this.secondColor; }
+                    if(this.glitter) { star.sparkFreq = 50; star.sparkSpeed = 0.4; star.sparkLife = 500; star.sparkColor = this.glitterColor; }
+                    star.onDeath = onDeath;
+                };
+                createBurst(this.starCount, starFactory);
+                soundManager.playSound('burst');
+            }
+        }
+
+        function createBurst(count, particleFactory, startAngle=0, arcLength=PI_2) {
+            const R = 0.5 * Math.sqrt(count/Math.PI);
+            const C = 2 * R * Math.PI;
+            const C_HALF = C / 2;
+            for (let i=0; i<=C_HALF; i++) {
+                const ringAngle = i / C_HALF * Math.PI * 0.5;
+                const ringSize = Math.cos(ringAngle);
+                const partsPerFullRing = C * ringSize;
+                const partsPerArc = partsPerFullRing * (arcLength / PI_2);
+                const angleInc = PI_2 / partsPerFullRing;
+                const angleOffset = Math.random() * angleInc + startAngle;
+                for (let j=0; j<partsPerArc; j++) {
+                    particleFactory(angleInc * j + angleOffset + Math.random() * angleInc * 0.33, ringSize);
+                }
+            }
+        }
+        
+        function CrackleEffect(star) {
+            // 减少火花数量并降低速度
+            for(let i=0; i<12; i++) Spark.add(star.x, star.y, COLOR.Gold, Math.random()*PI_2, Math.random()*1.5, 200);
+        }
+
+        function update(frameTime, lag) {
+            if (paused) return;
+            const width = stageW, height = stageH;
+            const timeStep = frameTime * simSpeed;
+            const speed = simSpeed * lag;
+
+            if (config.autoLaunch) {
+                autoLaunchTime -= timeStep;
+                if (autoLaunchTime <= 0) {
+                    autoLaunchTime = 1500 + Math.random() * 1500; // 进一步增加间隔时间，避免烟花重叠
+                    // 从所有类型中排除'随机'，直接随机选择具体类型
+                    const specificTypes = autoShellTypes.filter(type => type !== '随机');
+                    const shellType = MyMath.randomChoice(specificTypes);
+                    const shellSize = MyMath.randomChoice(autoSizes);
+                    const shell = new Shell(shellTypes[shellType](+shellSize));
+                    shell.launch(Math.random() * 0.6 + 0.2, 1 - Math.random() * 0.3);
+                }
+            }
+            
+            COLOR_CODES.concat(INVISIBLE).forEach(color => {
+                const stars = Star.active[color];
+                for (let i=stars.length-1; i>=0; i--) {
+                    const star = stars[i];
+                    star.life -= timeStep;
+                    if (star.life <= 0) { stars.splice(i, 1); Star.returnInstance(star); continue; }
+                    star.prevX = star.x; star.prevY = star.y;
+                    star.x += star.speedX * speed; star.y += star.speedY * speed;
+                    star.speedX *= star.heavy ? 0.992 : 0.98; star.speedY *= star.heavy ? 0.992 : 0.98;
+                    star.speedY += timeStep / 1000 * GRAVITY;
+                    
+                    // 边界检查，移除超出画布的粒子（顶部更严格）
+                    if (star.x < -50 || star.x > width + 50 || star.y < 0 || star.y > height + 50) {
+                        stars.splice(i, 1);
+                        Star.returnInstance(star);
+                        continue;
+                    }
+                    
+                    if (star.spinRadius) {
+                        star.spinAngle += star.spinSpeed * speed;
+                        star.x += Math.sin(star.spinAngle) * star.spinRadius * speed;
+                        star.y += Math.cos(star.spinAngle) * star.spinRadius * speed;
+                    }
+                    if (star.sparkFreq) {
+                        star.sparkTimer -= timeStep;
+                        while (star.sparkTimer < 0) {
+                            star.sparkTimer += star.sparkFreq;
+                            Spark.add(star.x, star.y, star.sparkColor || star.color, Math.random()*PI_2, Math.random()*star.sparkSpeed || 1, star.sparkLife || 750);
+                        }
+                    }
+                    if (star.life < star.transitionTime && star.secondColor) {
+                        star.color = star.secondColor;
+                        stars.splice(i, 1); Star.active[star.secondColor].push(star);
+                        star.secondColor = null;
+                    }
+                }
+                
+                const sparks = Spark.active[color];
+                for (let i=sparks.length-1; i>=0; i--) {
+                    const spark = sparks[i];
+                    spark.life -= timeStep;
+                    if (spark.life <= 0) { sparks.splice(i, 1); Spark.returnInstance(spark); continue; }
+                    spark.prevX = spark.x; spark.prevY = spark.y;
+                    spark.x += spark.speedX * speed; spark.y += spark.speedY * speed;
+                    spark.speedX *= 0.9; spark.speedY *= 0.9;
+                    spark.speedY += timeStep / 1000 * GRAVITY;
+                    
+                    // 边界检查，移除超出画布的粒子（顶部更严格）
+                    if (spark.x < -50 || spark.x > width + 50 || spark.y < 0 || spark.y > height + 50) {
+                        sparks.splice(i, 1);
+                        Spark.returnInstance(spark);
+                        continue;
+                    }
+                }
+            });
+
+            render(speed);
+        }
+
+        function render(speed) {
+            const { dpr } = mainStage;
+            const width = stageW, height = stageH;
+            const trailsCtx = trailsStage.ctx;
+            const mainCtx = mainStage.ctx;
+            const scaleFactor = config.scaleFactor;
+            
+            if (config.skyLighting !== SKY_LIGHT_NONE) {
+                let totalStars = 0;
+                Object.keys(Star.active).forEach(k => totalStars += Star.active[k].length);
+                const intensity = Math.min(0.2, totalStars / 1000);
+                document.querySelector('.canvas-container').style.backgroundColor = `rgba(30, 30, 30, ${intensity})`;
+            }
+            
+            trailsCtx.scale(dpr*scaleFactor, dpr*scaleFactor);
+            mainCtx.scale(dpr*scaleFactor, dpr*scaleFactor);
+            
+            trailsCtx.globalCompositeOperation = 'source-over';
+            trailsCtx.fillStyle = `rgba(0, 0, 0, ${0.175 * speed})`;
+            trailsCtx.fillRect(0, 0, width, height);
+            
+            mainCtx.clearRect(0, 0, width, height);
+            
+            trailsCtx.globalCompositeOperation = 'lighten';
+            mainCtx.lineWidth = 1.5;
+            
+            COLOR_CODES.forEach(color => {
+                const stars = Star.active[color];
+                trailsCtx.strokeStyle = color; trailsCtx.lineWidth = Star.drawWidth; trailsCtx.beginPath();
+                mainCtx.strokeStyle = '#fff'; mainCtx.beginPath();
+                stars.forEach(star => {
+                     trailsCtx.moveTo(star.x, star.y); trailsCtx.lineTo(star.prevX, star.prevY);
+                     mainCtx.moveTo(star.x, star.y); mainCtx.lineTo(star.x - star.speedX*1.6, star.y - star.speedY*1.6);
+                });
+                trailsCtx.stroke(); mainCtx.stroke();
+                
+                const sparks = Spark.active[color];
+                trailsCtx.strokeStyle = color; trailsCtx.lineWidth = Spark.drawWidth; trailsCtx.beginPath();
+                sparks.forEach(spark => { trailsCtx.moveTo(spark.x, spark.y); trailsCtx.lineTo(spark.prevX, spark.prevY); });
+                trailsCtx.stroke();
+            });
+            
+            trailsCtx.setTransform(1, 0, 0, 1, 0, 0);
+            mainCtx.setTransform(1, 0, 0, 1, 0, 0);
+        }
+
+        function handleResize() {
+            const w = window.innerWidth;
+            const h = window.innerHeight;
+            document.querySelector('.canvas-container').style.width = w + 'px';
+            document.querySelector('.canvas-container').style.height = h + 'px';
+            stages.forEach(stage => stage.resize(w, h));
+            const scaleFactor = config.scaleFactor;
+            stageW = w / scaleFactor;
+            stageH = h / scaleFactor;
+        }
+
+        return {
+            initialize: function() {
+                trailsStage = new Stage('trails-canvas');
+                mainStage = new Stage('main-canvas');
+                stages = [trailsStage, mainStage];
+                Star.init(); Spark.init(); soundManager.preload();
+                
+                mainStage.addEventListener('pointerstart', (e) => {
+                    if(paused) return;
+                    if(e.onCanvas) {
+                        const shell = new Shell(shellTypes[config.shell === '随机' ? '随机' : config.shell](+config.size));
+                        shell.launch(e.x / stageW, 1 - e.y / stageH);
+                    }
+                });
+                
+                window.addEventListener('resize', handleResize);
+                handleResize();
+                mainStage.addEventListener('ticker', update);
+            },
+            start: function() {
+                paused = false;
+                quality = +config.quality;
+                isHighQuality = quality === QUALITY_HIGH;
+                Spark.drawWidth = isHighQuality ? 0.75 : 1;
+                soundManager.resume();
+            }
+        };
+    })();
+
+    // -------------------------------------------------------------
+    // 引擎 3: 打字机与消失逻辑
+    // -------------------------------------------------------------
+    const TypewriterEngine = {
+        type: function(text, elementId, speed = 150) {
+            const el = document.getElementById(elementId);
+            el.innerHTML = "";
+            // 触发打字机开始事件
+            const startEvent = new CustomEvent('typewriterStart');
+            document.dispatchEvent(startEvent);
+            let i = 0;
+            function step() {
+                if (i < text.length) {
+                    const char = text.charAt(i);
+                    el.innerHTML += (char === '\n') ? '<br>' : char;
+                    i++;
+                    setTimeout(step, speed);
+                } else {
+                    document.querySelector('.cursor').classList.remove('cursor');
+                    // 3秒后开始淡出效果
+                    setTimeout(() => {
+                        const box = document.getElementById('message-box');
+                        box.classList.add('fade-out');
+                        // 等待淡出动画完成（1.5秒）后触发事件
+                        setTimeout(() => {
+                            // 触发自定义事件，表示祝福文本动画已完全结束
+                            const event = new CustomEvent('blessingTextComplete');
+                            document.dispatchEvent(event);
+                        }, 1500); // 与CSS中的transition时间一致
+                    }, 3000);
+                }
+            }
+            step();
+        },
+        startClock: function() {
+            const el = document.getElementById('real-time-clock');
+            const update = () => {
+                const now = new Date();
+                el.innerText = now.toLocaleString('zh-CN', { hour12: false });
+            };
+            update();
+            setInterval(update, 1000);
+        }
+    };
+
+    // -------------------------------------------------------------
+    // 主流程控制
+    // -------------------------------------------------------------
+    const MainController = (function() {
+        const timerDisplay = document.getElementById('timer-display');
+        const normalCountdownDiv = document.getElementById('normal-countdown');
+        const messageBox = document.getElementById('message-box');
+        
+        let state = 'waiting';
+
+        function pad(n) { return n < 10 ? '0'+n : n; }
+
+        function checkTime() {
+            const now = Date.now();
+            const diff = TARGET_DATE - now;
+
+            if (state === 'waiting') {
+                if (diff > 5000) {
+                    // 普通倒计时
+                    const days = Math.floor(diff / (1000 * 60 * 60 * 24));
+                    const hours = Math.floor((diff % (1000 * 60 * 60 * 24)) / (1000 * 60 * 60));
+                    const m = Math.floor((diff % (1000 * 60 * 60)) / (1000 * 60));
+                    const s = Math.floor((diff % (1000 * 60)) / 1000);
+                    
+                    let str = `${pad(hours)}:${pad(m)}:${pad(s)}`;
+                    if(days>0) str = `${days}天 ${str}`;
+                    timerDisplay.innerText = str;
+                    requestAnimationFrame(checkTime);
+                } else {
+                    // 进入 5秒 粒子倒计时
+                    state = 'particle_countdown';
+                    normalCountdownDiv.classList.add('hidden');
+                    runParticleCountdown(Math.ceil(diff/1000));
+                }
+            }
+        }
+
+        function runParticleCountdown(num) {
+            let current = num > 0 ? num : 5;
+            const step = () => {
+                if (current === 0) {
+                    startCelebration();
+                } else {
+                    ParticleCountdown.showNumber(current);
+                    current--;
+                    setTimeout(step, 1000);
+                }
+            };
+            step();
+        }
+
+        function startCelebration() {
+            state = 'celebrating';
+            
+            // 1. 使用粒子显示 "新年快乐"
+            ParticleCountdown.showText('新年快乐');
+
+            // 2. 启动新版高级烟花
+            FireworksApp.start();
+            
+            // 3. 播放背景音乐 - 已移除音频元素
+
+            // 4. 显示打字机 (位于最左侧) - 添加2秒延迟，让"新年快乐"多停留1秒
+            setTimeout(() => {
+                messageBox.style.display = 'block';
+                TypewriterEngine.type(BLESSING_TEXT, 'typed-text', 150);
+                TypewriterEngine.startClock();
+            }, 2000);
+        }
+
+        return {
+            init: function() {
+                ParticleCountdown.init();
+                FireworksApp.initialize();
+                
+                // 监听打字机开始事件，触发粒子文本淡出
+                document.addEventListener('typewriterStart', () => {
+                    ParticleCountdown.fadeOut();
+                });
+                
+                // 监听祝福文本完成事件，触发粒子文本重新显现并在3秒后淡出
+                document.addEventListener('blessingTextComplete', () => {
+                    ParticleCountdown.showText('新年快乐');
+                    // 3秒后开始淡出效果
+                    setTimeout(() => {
+                        ParticleCountdown.fadeOut();
+                    }, 3000);
+                });
+                
+                // 交互激活 - 音频控制
+                const bgMusic = document.getElementById('bg-music');
+                
+                // 点击屏幕时才开始播放背景音乐（从0秒开始）
+                document.body.addEventListener('click', () => {
+                    if (bgMusic) {
+                        // 无论音乐当前状态如何，都从0秒开始播放
+                        bgMusic.currentTime = 0;
+                        bgMusic.play();
+                    }
+                }, { once: true });
+
+                checkTime();
+            }
+        };
+    })();
+
+    window.onload = MainController.init;
+</script>
+</body>
+</html>
